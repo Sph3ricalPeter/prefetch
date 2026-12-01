@@ -1707,9 +1707,14 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
   discard: async (paths, includeStaged) => {
     set({ isLoading: true });
     try {
-      // Clear diff immediately so it disappears at the same time as the file list
-      const { selectedFilePath } = get();
-      if (selectedFilePath && paths.includes(selectedFilePath)) {
+      // Clear diff immediately so it disappears at the same time as the file
+      // list. An Unstaged discard leaves the staged row (and its diff) in place.
+      const { selectedFilePath, selectedFileStaged } = get();
+      if (
+        selectedFilePath &&
+        paths.includes(selectedFilePath) &&
+        (includeStaged || !selectedFileStaged)
+      ) {
         set({ activeDiff: null, selectedFilePath: null, isLoading: true });
       }
       await discardFilesCmd(paths, includeStaged);

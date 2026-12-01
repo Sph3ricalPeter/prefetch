@@ -3536,39 +3536,21 @@ mod tests {
 
     #[test]
     fn discard_unstaged_keeps_staged_changes() {
-        // Regression: discarding from the Unstaged list ran `git reset HEAD`
-        // first, wiping the staged half of a partially staged file too.
+        // Without include_staged, a partially staged file loses only its
+        // unstaged edits; the index must be left alone.
         let dir = init_temp_repo();
         let p = dir.path().to_str().unwrap();
         let file = dir.path().join("f.txt");
 
-        std::fs::write(&file, "v1").unwrap();
-        git_cmd()
-            .args(["add", "f.txt"])
-            .current_dir(p)
-            .output()
-            .unwrap();
-        git_cmd()
-            .args(["commit", "-m", "v1"])
-            .current_dir(p)
-            .output()
-            .unwrap();
+        commit_file(&dir, "f.txt", "v1", "v1");
         std::fs::write(&file, "staged").unwrap();
-        git_cmd()
-            .args(["add", "f.txt"])
-            .current_dir(p)
-            .output()
-            .unwrap();
+        stage_files(p, &["f.txt".to_string()]).unwrap();
         std::fs::write(&file, "unstaged").unwrap();
 
         discard_files(p, &["f.txt".to_string()], false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "staged");
-        let staged = git_cmd()
-            .args(["diff", "--cached", "--name-only"])
-            .current_dir(p)
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "f.txt");
+        let staged = run_git(p, &["diff", "--cached", "--name-only"], &[]).unwrap();
+        assert_eq!(staged.trim(), "f.txt");
 
         discard_files(p, &["f.txt".to_string()], true).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
