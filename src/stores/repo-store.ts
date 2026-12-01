@@ -662,7 +662,8 @@ interface RepoState {
   loadPendingDiff: () => Promise<void>;
   stage: (paths: string[]) => Promise<void>;
   unstage: (paths: string[]) => Promise<void>;
-  discard: (paths: string[]) => Promise<void>;
+  /** `includeStaged` false (Unstaged list) keeps staged changes; true reverts to HEAD. */
+  discard: (paths: string[], includeStaged: boolean) => Promise<void>;
   discardAll: () => Promise<void>;
   resolveOurs: (filePath: string) => Promise<void>;
   resolveTheirs: (filePath: string) => Promise<void>;
@@ -1703,7 +1704,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
     }
   },
 
-  discard: async (paths) => {
+  discard: async (paths, includeStaged) => {
     set({ isLoading: true });
     try {
       // Clear diff immediately so it disappears at the same time as the file list
@@ -1711,7 +1712,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
       if (selectedFilePath && paths.includes(selectedFilePath)) {
         set({ activeDiff: null, selectedFilePath: null, isLoading: true });
       }
-      await discardFilesCmd(paths);
+      await discardFilesCmd(paths, includeStaged);
       await get().loadStatus();
       set({ isLoading: false });
     } catch (e) {

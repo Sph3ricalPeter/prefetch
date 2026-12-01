@@ -129,8 +129,9 @@ export async function getFileDiff(
   return tracedInvoke<FileDiff>("get_file_diff", { filePath, staged });
 }
 
-export async function discardFiles(paths: string[]): Promise<void> {
-  return tracedInvoke<void>("discard_files", { paths });
+/** `includeStaged` false reverts only the working tree (to the index), keeping staged changes. */
+export async function discardFiles(paths: string[], includeStaged: boolean): Promise<void> {
+  return tracedInvoke<void>("discard_files", { paths, includeStaged });
 }
 
 export async function discardAllChanges(): Promise<void> {

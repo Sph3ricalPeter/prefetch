@@ -439,10 +439,14 @@ pub async fn resolve_conflict_theirs(
 }
 
 #[tauri::command]
-pub async fn discard_files(paths: Vec<String>, state: State<'_, AppState>) -> Result<(), AppError> {
+pub async fn discard_files(
+    paths: Vec<String>,
+    include_staged: bool,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
     let repo = repo_path(&state)?;
     validate_repo_paths(&repo, &paths)?;
-    offload(move || repository::discard_files(&repo, &paths)).await
+    offload(move || repository::discard_files(&repo, &paths, include_staged)).await
 }
 
 #[tauri::command]

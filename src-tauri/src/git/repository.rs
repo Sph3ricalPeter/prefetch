@@ -1209,14 +1209,19 @@ pub fn resolve_theirs(path: &str, file_path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn discard_files(path: &str, files: &[String]) -> Result<(), AppError> {
-    // Unstage any staged changes first
+/// Discard changes to `files`. With `include_staged` false (discarding from the
+/// Unstaged list) only the working tree is reverted — to the index — so staged
+/// changes to the same file survive. With it true, the index is reset too and
+/// the file goes back to HEAD.
+pub fn discard_files(path: &str, files: &[String], include_staged: bool) -> Result<(), AppError> {
     let file_refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
-    let mut reset_args = vec!["reset", "HEAD", "--"];
-    reset_args.extend(file_refs.clone());
-    let _ = run_git(path, &reset_args, &[]);
+    if include_staged {
+        let mut reset_args = vec!["reset", "HEAD", "--"];
+        reset_args.extend(file_refs.clone());
+        let _ = run_git(path, &reset_args, &[]);
+    }
 
-    // Restore tracked files to HEAD state. Do this one file at a time: a single
+    // Restore tracked files from the index. Do this one file at a time: a single
     // `git checkout -- <a> <b>` aborts the WHOLE batch with a pathspec error if
     // any path is untracked (e.g. a mixed selection of modified + untracked
     // files), leaving the tracked modifications un-reverted. Per-file keeps an
@@ -3513,7 +3518,12 @@ mod tests {
         std::fs::write(dir.path().join("tracked.txt"), "modified").unwrap();
         std::fs::write(dir.path().join("untracked.txt"), "new").unwrap();
 
-        discard_files(p, &["tracked.txt".to_string(), "untracked.txt".to_string()]).unwrap();
+        discard_files(
+            p,
+            &["tracked.txt".to_string(), "untracked.txt".to_string()],
+            true,
+        )
+        .unwrap();
 
         // Tracked file reverted to its committed content
         let contents = std::fs::read_to_string(dir.path().join("tracked.txt")).unwrap();
@@ -3521,6 +3531,47 @@ mod tests {
         // Untracked file removed
         assert!(!dir.path().join("untracked.txt").exists());
         // Working tree is clean
+        assert!(get_status(p).unwrap().is_empty());
+    }
+
+    #[test]
+    fn discard_unstaged_keeps_staged_changes() {
+        // Regression: discarding from the Unstaged list ran `git reset HEAD`
+        // first, wiping the staged half of a partially staged file too.
+        let dir = init_temp_repo();
+        let p = dir.path().to_str().unwrap();
+        let file = dir.path().join("f.txt");
+
+        std::fs::write(&file, "v1").unwrap();
+        git_cmd()
+            .args(["add", "f.txt"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        git_cmd()
+            .args(["commit", "-m", "v1"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        std::fs::write(&file, "staged").unwrap();
+        git_cmd()
+            .args(["add", "f.txt"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        std::fs::write(&file, "unstaged").unwrap();
+
+        discard_files(p, &["f.txt".to_string()], false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "staged");
+        let staged = git_cmd()
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "f.txt");
+
+        discard_files(p, &["f.txt".to_string()], true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
         assert!(get_status(p).unwrap().is_empty());
     }
 

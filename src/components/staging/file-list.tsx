@@ -53,6 +53,10 @@ function matchesLfsPattern(filePath: string, pattern: string): boolean {
   return regex.test(fileName) || regex.test(filePath);
 }
 
+type Section = "staged" | "unstaged";
+const EMPTY_PATHS: ReadonlySet<string> = new Set();
+const NO_MULTI = { section: "unstaged" as Section, paths: new Set<string>() };
+
 export function FileList() {
   const fileStatuses = useRepoStore((s) => s.fileStatuses);
   const selectedFilePath = useRepoStore((s) => s.selectedFilePath);
@@ -94,7 +98,9 @@ export function FileList() {
     try { await unstage(paths); } finally { setBusyOp(null); }
   }, [unstage]);
 
-  const [confirmDiscard, setConfirmDiscard] = useState<string[] | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState<
+    { paths: string[]; includeStaged: boolean } | null
+  >(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [conflictsOpen, setConflictsOpen] = useState(true);
   const [stagedOpen, setStagedOpen] = useState(true);
@@ -141,8 +147,13 @@ export function FileList() {
     useDragHeight();
 
   // ── Multi-select state ────────────────────────────────────────────────────
-  const [multiSelected, setMultiSelected] = useState<Set<string>>(new Set());
-  const lastClickedRef = useRef<{ path: string; section: "staged" | "unstaged" } | null>(null);
+  // Scoped to one section: a partially staged file has the same path in both
+  // lists, so a bare path set would select (and batch-act on) both rows.
+  const [multi, setMulti] = useState<{ section: Section; paths: Set<string> }>(
+    { section: "unstaged", paths: new Set() },
+  );
+  const multiIn = (section: Section) => (multi.section === section ? multi.paths : EMPTY_PATHS);
+  const lastClickedRef = useRef<{ path: string; section: Section } | null>(null);
 
   /** Handle click with Ctrl / Shift modifiers for multi-select.
    *  Returns true if the click was handled as a multi-select action. */
@@ -153,18 +164,19 @@ export function FileList() {
       isStaged: boolean,
       sectionFiles: FileStatus[],
     ) => {
-      const section: "staged" | "unstaged" = isStaged ? "staged" : "unstaged";
+      const section: Section = isStaged ? "staged" : "unstaged";
 
       if (e.ctrlKey || e.metaKey) {
-        // Ctrl+click: toggle this file in the selection
-        setMultiSelected((prev) => {
-          const next = new Set(prev);
+        // Ctrl+click: toggle this file in the selection (restarting it if the
+        // existing selection belongs to the other section)
+        setMulti((prev) => {
+          const next = new Set(prev.section === section ? prev.paths : []);
           if (next.has(file.path)) {
             next.delete(file.path);
           } else {
             next.add(file.path);
           }
-          return next;
+          return { section, paths: next };
         });
         lastClickedRef.current = { path: file.path, section };
         return;
@@ -179,23 +191,23 @@ export function FileList() {
             const from = Math.min(lastIdx, curIdx);
             const to = Math.max(lastIdx, curIdx);
             const rangePaths = sectionFiles.slice(from, to + 1).map((f) => f.path);
-            setMultiSelected((prev) => {
-              const next = new Set(prev);
+            setMulti((prev) => {
+              const next = new Set(prev.section === section ? prev.paths : []);
               for (const p of rangePaths) next.add(p);
-              return next;
+              return { section, paths: next };
             });
             return;
           }
         }
         // Cross-section shift-click, or anchor lost after status refresh —
         // start a fresh selection at the clicked file.
-        setMultiSelected(new Set([file.path]));
+        setMulti({ section, paths: new Set([file.path]) });
         lastClickedRef.current = { path: file.path, section };
         return;
       }
 
       // Plain click: clear multi-select, open diff
-      setMultiSelected(new Set());
+      setMulti(NO_MULTI);
       lastClickedRef.current = { path: file.path, section };
       selectFile(file.path, isStaged);
     },
@@ -207,9 +219,10 @@ export function FileList() {
   const handleFileContextMenu = useCallback(
     (e: React.MouseEvent, file: FileStatus, isStaged: boolean) => {
       e.preventDefault();
-      if (multiSelected.size > 1 && multiSelected.has(file.path)) {
+      const selected = multi.section === (isStaged ? "staged" : "unstaged") ? multi.paths : EMPTY_PATHS;
+      if (selected.size > 1 && selected.has(file.path)) {
         setBatchContextMenu({
-          paths: [...multiSelected],
+          paths: [...selected],
           isStaged,
           x: e.clientX,
           y: e.clientY,
@@ -219,12 +232,12 @@ export function FileList() {
         // right-clicked row too, so the visible selection matches what the
         // menu acts on (otherwise the menu targets this file while the old
         // selection stays highlighted — the action appears to do nothing).
-        setMultiSelected(new Set());
+        setMulti(NO_MULTI);
         selectFile(file.path, isStaged);
         setFileContextMenu({ file, isStaged, x: e.clientX, y: e.clientY });
       }
     },
-    [multiSelected, selectFile],
+    [multi, selectFile],
   );
 
   const conflicted = fileStatuses.filter((f) => f.is_conflicted);
@@ -352,16 +365,16 @@ export function FileList() {
           <FileTreeView
             files={unstaged}
             selectedFilePath={selectedFilePath && !selectedFileStaged ? selectedFilePath : null}
-            multiSelected={multiSelected}
+            multiSelected={multiIn("unstaged")}
             isLfsFile={isLfsFile}
             fileQuery={fileQuery}
             onSelect={(path, e) => handleFileClick(e, unstaged.find((f) => f.path === path)!, false, unstagedTreeOrder)}
             onToggle={(path) => wrappedStage([path])}
             toggleIcon={<Plus className="h-3 w-3" />}
             toggleTitle="Stage"
-            onDiscard={(path) => setConfirmDiscard([path])}
+            onDiscard={(path) => setConfirmDiscard({ paths: [path], includeStaged: false })}
             onToggleBatch={(paths) => wrappedStage(paths)}
-            onDiscardBatch={(paths) => setConfirmDiscard(paths)}
+            onDiscardBatch={(paths) => setConfirmDiscard({ paths, includeStaged: false })}
             disabled={isLoading || busyOp !== null}
             onFileContextMenu={(file, _x, _y, e) => handleFileContextMenu(e!, file, false)}
             onFolderContextMenu={(paths, folderPath, x, y) => setFolderContextMenu({ paths, folderPath, isStaged: false, x, y })}
@@ -372,14 +385,14 @@ export function FileList() {
               key={`unstaged-${file.path}`}
               file={file}
               isSelected={selectedFilePath === file.path && !selectedFileStaged}
-              isMultiSelected={multiSelected.has(file.path)}
+              isMultiSelected={multiIn("unstaged").has(file.path)}
               isLfs={!!isLfsFile(file.path)}
               dimmed={fileQuery !== "" && !fileMatchesFilter(file.path, fileQuery)}
               onSelect={(e) => handleFileClick(e, file, false, unstaged)}
               onToggle={() => wrappedStage([file.path])}
               toggleIcon={<Plus className="h-3 w-3" />}
               toggleTitle="Stage"
-              onDiscard={() => setConfirmDiscard([file.path])}
+              onDiscard={() => setConfirmDiscard({ paths: [file.path], includeStaged: false })}
               disabled={isLoading || busyOp !== null}
               onContextMenu={(e) => handleFileContextMenu(e, file, false)}
             />
@@ -414,16 +427,16 @@ export function FileList() {
           <FileTreeView
             files={staged}
             selectedFilePath={selectedFilePath && selectedFileStaged ? selectedFilePath : null}
-            multiSelected={multiSelected}
+            multiSelected={multiIn("staged")}
             isLfsFile={isLfsFile}
             fileQuery={fileQuery}
             onSelect={(path, e) => handleFileClick(e, staged.find((f) => f.path === path)!, true, stagedTreeOrder)}
             onToggle={(path) => wrappedUnstage([path])}
             toggleIcon={<Minus className="h-3 w-3" />}
             toggleTitle="Unstage"
-            onDiscard={(path) => setConfirmDiscard([path])}
+            onDiscard={(path) => setConfirmDiscard({ paths: [path], includeStaged: true })}
             onToggleBatch={(paths) => wrappedUnstage(paths)}
-            onDiscardBatch={(paths) => setConfirmDiscard(paths)}
+            onDiscardBatch={(paths) => setConfirmDiscard({ paths, includeStaged: true })}
             disabled={isLoading || busyOp !== null}
             onFileContextMenu={(file, _x, _y, e) => handleFileContextMenu(e!, file, true)}
             onFolderContextMenu={(paths, folderPath, x, y) => setFolderContextMenu({ paths, folderPath, isStaged: true, x, y })}
@@ -434,14 +447,14 @@ export function FileList() {
               key={`staged-${file.path}`}
               file={file}
               isSelected={selectedFilePath === file.path && selectedFileStaged}
-              isMultiSelected={multiSelected.has(file.path)}
+              isMultiSelected={multiIn("staged").has(file.path)}
               isLfs={!!isLfsFile(file.path)}
               dimmed={fileQuery !== "" && !fileMatchesFilter(file.path, fileQuery)}
               onSelect={(e) => handleFileClick(e, file, true, staged)}
               onToggle={() => wrappedUnstage([file.path])}
               toggleIcon={<Minus className="h-3 w-3" />}
               toggleTitle="Unstage"
-              onDiscard={() => setConfirmDiscard([file.path])}
+              onDiscard={() => setConfirmDiscard({ paths: [file.path], includeStaged: true })}
               disabled={isLoading || busyOp !== null}
               onContextMenu={(e) => handleFileContextMenu(e, file, true)}
             />
@@ -453,13 +466,14 @@ export function FileList() {
       {/* Discard confirmation dialog */}
       {confirmDiscard && (
         <DiscardDialog
-          paths={confirmDiscard}
+          paths={confirmDiscard.paths}
+          includeStaged={confirmDiscard.includeStaged}
           onConfirm={() => {
-            discard(confirmDiscard);
+            discard(confirmDiscard.paths, confirmDiscard.includeStaged);
             setConfirmDiscard(null);
             // Discarded files leave the list — drop them from the selection so
             // no stale entries remain highlighted.
-            setMultiSelected(new Set());
+            setMulti(NO_MULTI);
           }}
           onCancel={() => setConfirmDiscard(null)}
         />
@@ -487,7 +501,7 @@ export function FileList() {
             fileContextMenu.isStaged,
             wrappedStage,
             wrappedUnstage,
-            (path) => setConfirmDiscard([path]),
+            (path) => setConfirmDiscard({ paths: [path], includeStaged: fileContextMenu.isStaged }),
             stashFiles,
             openInEditor,
             showInFolder,
@@ -508,7 +522,7 @@ export function FileList() {
             folderContextMenu.isStaged,
             wrappedStage,
             wrappedUnstage,
-            (paths) => setConfirmDiscard(paths),
+            (paths) => setConfirmDiscard({ paths, includeStaged: folderContextMenu.isStaged }),
             stashFiles,
             showInFolder,
           )}
@@ -526,7 +540,7 @@ export function FileList() {
             batchContextMenu.isStaged,
             wrappedStage,
             wrappedUnstage,
-            (paths) => setConfirmDiscard(paths),
+            (paths) => setConfirmDiscard({ paths, includeStaged: batchContextMenu.isStaged }),
             stashFiles,
           )}
           onClose={() => setBatchContextMenu(null)}
@@ -652,7 +666,7 @@ function FileTreeView({
 }: {
   files: FileStatus[];
   selectedFilePath: string | null;
-  multiSelected?: Set<string>;
+  multiSelected?: ReadonlySet<string>;
   isLfsFile: (path: string) => boolean | undefined;
   fileQuery: string;
   onSelect: (path: string, e: React.MouseEvent) => void;
@@ -923,7 +937,7 @@ function TreeNodeView({
   node: FileTreeNode;
   depth: number;
   selectedFilePath: string | null;
-  multiSelected?: Set<string>;
+  multiSelected?: ReadonlySet<string>;
   isLfsFile: (path: string) => boolean | undefined;
   fileQuery: string;
   onSelect: (path: string, e: React.MouseEvent) => void;
@@ -1569,14 +1583,16 @@ function buildConflictContextMenuItems(
 
 function DiscardDialog({
   paths,
+  includeStaged,
   onConfirm,
   onCancel,
 }: {
   paths: string[];
+  includeStaged: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const fileName = paths.length === 1 ? paths[0].split("/").pop() : null;
+  const target = paths.length === 1 ? `"${paths[0].split("/").pop()}"` : `${paths.length} files`;
 
   return (
     <ConfirmDialog
@@ -1584,9 +1600,9 @@ function DiscardDialog({
       onClose={onCancel}
       title="Discard changes?"
       description={
-        fileName
-          ? `Revert "${fileName}" to its last committed state. This cannot be undone.`
-          : `Revert ${paths.length} files to their last committed state. This cannot be undone.`
+        includeStaged
+          ? `Revert ${target} to the last committed state, including staged changes. This cannot be undone.`
+          : `Discard unstaged changes to ${target}. Staged changes are kept. This cannot be undone.`
       }
       confirmLabel="Discard"
       destructive
