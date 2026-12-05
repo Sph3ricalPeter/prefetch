@@ -7,6 +7,7 @@
 use crate::error::AppError;
 use crate::git::brief;
 use crate::git::exec::{capture, hide_console_window};
+use crate::git::parse::unseen_files;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::Write;
@@ -85,7 +86,8 @@ pub fn suggest_commit_message(
 ) -> Result<CommitSuggestion, AppError> {
     // Stat first so every file stays visible even if the diff gets truncated.
     // Wide stat: without a TTY git shortens long paths to ".../tail".
-    // Unquoted paths so `unseen_files` can read them from the headers.
+    // Plain headers whatever the user's diff config, so `unseen_files` can
+    // read paths from them: unquoted, a/ b/ prefixes, no colour codes.
     let staged = capture(
         repo_path,
         &[
@@ -93,6 +95,10 @@ pub fn suggest_commit_message(
             "core.quotePath=false",
             "diff",
             "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--stat=1000",
             "--patch",
         ],
@@ -109,7 +115,17 @@ pub fn suggest_commit_message(
     // Summarize always sees every brief: agent ones are input it may keep,
     // rewrite or drop, not territory it has to stay out of.
     let (stdout, (binary, truncated)) = if let Some(split) = split {
-        let unstaged = capture(repo_path, &["diff", "--stat=1000", "--patch"], &[])?;
+        let unstaged = capture(
+            repo_path,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--stat=1000",
+                "--patch",
+            ],
+            &[],
+        )?;
         let input = format!(
             "{STAGED_HEADER}{staged}\n\
              === UNSTAGED (not in this commit) ===\n{unstaged}{}",
@@ -131,7 +147,11 @@ pub fn suggest_commit_message(
         let input_len = input.len();
         let full = with_instructions(&instructions, input);
         // The staged diff sits after the instructions, so less of it fits the cap.
-        let unseen = unseen_files(&staged, full.len() - input_len + STAGED_HEADER.len());
+        let unseen = unseen_files(
+            &staged,
+            full.len() - input_len + STAGED_HEADER.len(),
+            MAX_DIFF_BYTES,
+        );
         let raw = run_claude(
             repo_path,
             claude,
@@ -151,7 +171,7 @@ pub fn suggest_commit_message(
     } else {
         let briefs = brief::staged_briefs(repo_path)?;
         let prompt = intent_prompt(&branch, &brief::prompt_context(&briefs), with_body);
-        let unseen = unseen_files(&staged, 0);
+        let unseen = unseen_files(&staged, 0, MAX_DIFF_BYTES);
         let raw = run_claude(repo_path, claude, model, &prompt, SYSTEM_PROMPT, staged)?;
         (raw, unseen)
     };
@@ -166,52 +186,6 @@ pub fn suggest_commit_message(
 }
 
 const STAGED_HEADER: &str = "=== STAGED (this commit) ===\n";
-
-/// Files in `patch` (which starts at byte `offset` of the model's input) the
-/// model can't describe: `(binary, truncated)`. Binary means modified binaries
-/// and LFS pointers; added or deleted ones are described by name. Truncated
-/// means any part of the file's diff is past the [`MAX_DIFF_BYTES`] cut.
-fn unseen_files(patch: &str, offset: usize) -> (Vec<String>, Vec<String>) {
-    // Diff lines start with ` `, `+` or `-`, so a header can't be content.
-    let starts: Vec<usize> = patch
-        .match_indices("\ndiff --git ")
-        .map(|(i, _)| i + 1)
-        .collect();
-    let (mut binary, mut truncated) = (Vec::new(), Vec::new());
-    for (n, &start) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(patch.len());
-        let chunk = &patch[start..end];
-        let path = header_path(chunk.lines().next().unwrap_or_default());
-        if offset + end > MAX_DIFF_BYTES {
-            truncated.push(path);
-        } else if (chunk.contains("\nBinary files ")
-            || chunk.contains("version https://git-lfs.github.com/spec/"))
-            && !chunk.contains("\nnew file mode")
-            && !chunk.contains("\ndeleted file mode")
-        {
-            binary.push(path);
-        }
-    }
-    (binary, truncated)
-}
-
-/// The new path from a `diff --git a/<old> b/<new>` header.
-fn header_path(header: &str) -> String {
-    let rest = header.trim_start_matches("diff --git ");
-    // Same path both sides: "a/X b/X", so X is (len - 5) / 2 long. This
-    // stays right when X itself contains " b/".
-    let n = rest.len().saturating_sub(5) / 2;
-    if let (Some(a), Some(b)) = (rest.get(2..2 + n), rest.get(2 + n..)) {
-        if b.strip_prefix(" b/") == Some(a) {
-            return a.to_string();
-        }
-    }
-    // A rename, or quoted (a tab or quote in the name).
-    rest.rsplit_once(" b/")
-        .map_or(rest, |(_, b)| b)
-        .trim_matches('"')
-        .to_string()
-}
 
 /// Brief instructions can be long (the spec, other briefs, file lists), too
 /// long for a Windows command line, so they go on stdin ahead of the input.
@@ -785,25 +759,6 @@ mod tests {
         ] {
             assert!(!valid_model(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn unseen() {
-        let patch = " a.blend | Bin\n\n\
-            diff --git a/a.blend b/a.blend\nindex 1..2 100644\n\
-            Binary files a/a.blend and b/a.blend differ\n\
-            diff --git a/new.png b/new.png\nnew file mode 100644\n\
-            Binary files /dev/null and b/new.png differ\n\
-            diff --git a/x b/y.fbx b/x b/y.fbx\nindex 1..2 100644\n\
-            --- a/x b/y.fbx\n+++ b/x b/y.fbx\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n\
-            -oid sha256:1\n+oid sha256:2\n\
-            diff --git a/old.cs b/new.cs\nsimilarity index 90%\n+code\n";
-        let (binary, truncated) = unseen_files(patch, 0);
-        assert_eq!(binary, ["a.blend", "x b/y.fbx"]);
-        assert!(truncated.is_empty());
-        // Cap lands inside the rename's diff: only it is cut.
-        let (_, truncated) = unseen_files(patch, MAX_DIFF_BYTES - patch.len() + 3);
-        assert_eq!(truncated, ["new.cs"]);
     }
 
     #[test]

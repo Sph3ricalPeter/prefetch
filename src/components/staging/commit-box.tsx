@@ -5,6 +5,7 @@ import { useProfileStore } from "@/stores/profile-store";
 import { getBriefSync, getTokenInfo, setBriefSync, suggestCommitMessage, syncBriefs } from "@/lib/commands";
 import { showError } from "@/lib/toast";
 import type { TokenInfo } from "@/lib/commands";
+import type { CommitSuggestion, FileStatus } from "@/types/git";
 import {
   Tooltip,
   TooltipTrigger,
@@ -56,8 +57,11 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
   const stage = useRepoStore((s) => s.stage);
   const loadStatus = useRepoStore((s) => s.loadStatus);
   const [isSuggesting, setIsSuggesting] = useState(false);
-  // Files the last suggestion couldn't read; shown while its subject is untouched.
-  const [unseen, setUnseen] = useState<{ subject: string; binary: string[]; truncated: string[] } | null>(null);
+  // Files the last suggestion couldn't read; shown while its subject and the
+  // staged set it was written for stand.
+  const [unseen, setUnseen] = useState<
+    (Pick<CommitSuggestion, "subject" | "binary" | "truncated"> & { staged: string }) | null
+  >(null);
   const suggestBody = useRepoStore((s) => s.suggestBody);
   const setSuggestBody = useRepoStore((s) => s.setSuggestBody);
 
@@ -224,7 +228,8 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
       setCommitMessage(subject);
       setCommitDescription(description);
       persistDraft(subject, description);
-      setUnseen(binary.length + truncated.length > 0 ? { subject, binary, truncated } : null);
+      const staged = stagedKey(now.fileStatuses, writeBrief);
+      setUnseen(binary.length + truncated.length > 0 ? { subject, binary, truncated, staged } : null);
     } catch (e) {
       showError(writeBrief ? "Summarize changes" : "Suggest commit message", e);
     } finally {
@@ -449,7 +454,10 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
         </div>
       )}
 
-      {unseen && unseen.subject === commitMessage && <UnseenWarning {...unseen} />}
+      {unseen &&
+        !amendMode &&
+        unseen.subject === commitMessage &&
+        unseen.staged === stagedKey(fileStatuses, summarizing) && <UnseenWarning {...unseen} />}
 
       {!isOperationInProgress && (
         <>
@@ -539,6 +547,12 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
       </div>
     </>
   );
+}
+
+/** The files a commit would take: every change when summarizing, else the staged ones. */
+function stagedKey(fileStatuses: FileStatus[], all: boolean) {
+  const paths = fileStatuses.filter((f) => all || f.is_staged).map((f) => f.path);
+  return [...new Set(paths)].sort().join("\n");
 }
 
 /** The suggested message may leave out changes Claude couldn't read. */

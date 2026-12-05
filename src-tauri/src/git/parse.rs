@@ -328,6 +328,75 @@ pub fn has_binary_marker(diff_text: &str) -> bool {
         .any(|l| l.starts_with("Binary files ") && l.ends_with(" differ"))
 }
 
+/// Files in a `git diff --patch` (starting at byte `offset` of an input cut
+/// at `cap` bytes) whose change a reader of that input can't see:
+/// `(binary, truncated)`. Binary is a modified binary or LFS pointer, whose
+/// diff says only that it changed; added or deleted ones are clear from the
+/// name. Truncated is any file whose diff runs past the cut.
+///
+/// Expects plain headers: `--no-color`, `a/` `b/` prefixes.
+pub fn unseen_files(patch: &str, offset: usize, cap: usize) -> (Vec<String>, Vec<String>) {
+    // Diff lines start with ` `, `+` or `-`, so a header can't be content.
+    let starts: Vec<usize> = patch
+        .match_indices("\ndiff --git ")
+        .map(|(i, _)| i + 1)
+        .collect();
+    let (mut binary, mut truncated) = (Vec::<String>::new(), Vec::<String>::new());
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(patch.len());
+        let chunk = &patch[start..end];
+        let path = diff_chunk_path(chunk);
+        // A type change (file <-> symlink) is two chunks for one path.
+        if binary.contains(&path) || truncated.contains(&path) {
+            continue;
+        }
+        if offset + end > cap {
+            truncated.push(path);
+        } else if (has_binary_marker(chunk) || is_lfs_pointer_change(chunk))
+            && !chunk.contains("\nnew file mode")
+            && !chunk.contains("\ndeleted file mode")
+        {
+            binary.push(path);
+        }
+    }
+    (binary, truncated)
+}
+
+/// An LFS pointer whose object changed: only the oid and size lines differ.
+fn is_lfs_pointer_change(chunk: &str) -> bool {
+    let has = |prefix: &str| chunk.lines().any(|l| l.starts_with(prefix));
+    has(" version https://git-lfs.github.com/spec/") && has("-oid sha256:") && has("+oid sha256:")
+}
+
+/// The new path of one file's diff, from its `diff --git a/<old> b/<new>`
+/// header or, for a rename or copy, the `rename to` / `copy to` line.
+fn diff_chunk_path(chunk: &str) -> String {
+    let moved = chunk.lines().find_map(|l| {
+        l.strip_prefix("rename to ")
+            .or_else(|| l.strip_prefix("copy to "))
+    });
+    if let Some(to) = moved {
+        return unquote_git_path(to);
+    }
+    let rest = chunk
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches("diff --git ");
+    // Quoted names (a `"`, `\` or control char): `"a/X" "b/X"`. Inside the
+    // quotes a `"` is escaped, so the first `" "b/` is the separator.
+    if let Some((_, b)) = rest.split_once("\" \"b/") {
+        return unquote_git_path(&format!("\"{b}"));
+    }
+    // Same path both sides, `a/X b/X`: X is (len - 5) / 2 long, which stays
+    // right when X itself contains " b/".
+    let n = rest.len().saturating_sub(5) / 2;
+    match (rest.get(2..2 + n), rest.get(2 + n..)) {
+        (Some(a), Some(b)) if b.strip_prefix(" b/") == Some(a) => a.to_string(),
+        _ => rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).to_string(),
+    }
+}
+
 /// Parse a unified diff body into hunks with per-line old/new line numbers.
 pub fn unified_diff(diff_text: &str) -> Vec<DiffHunk> {
     let mut hunks: Vec<DiffHunk> = Vec::new();
@@ -499,6 +568,38 @@ pub fn sanitize_name_rev(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unseen_files_by_reason() {
+        let patch = " a.blend | Bin\n\n\
+            diff --git a/a.blend b/a.blend\nindex 1..2 100644\n\
+            Binary files a/a.blend and b/a.blend differ\n\
+            diff --git a/new.png b/new.png\nnew file mode 100644\n\
+            Binary files /dev/null and b/new.png differ\n\
+            diff --git a/x b/y.fbx b/x b/y.fbx\nindex 1..2 100644\n\
+            --- a/x b/y.fbx\n+++ b/x b/y.fbx\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n\
+            -oid sha256:1\n+oid sha256:2\n\
+            diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -0,0 +1 @@\n\
+            +version https://git-lfs.github.com/spec/v1\n\
+            diff --git \"a/q\\\"t.bin\" \"b/q\\\"t.bin\"\nindex 1..2 100644\n\
+            Binary files \"a/q\\\"t.bin\" and \"b/q\\\"t.bin\" differ\n\
+            diff --git a/c.png b/Plan b/c.png\nsimilarity index 90%\nrename from c.png\nrename to Plan b/c.png\n\
+            Binary files a/c.png and b/Plan b/c.png differ\n";
+        let (binary, truncated) = unseen_files(patch, 0, usize::MAX);
+        assert_eq!(binary, ["a.blend", "x b/y.fbx", "q\"t.bin", "Plan b/c.png"]);
+        assert!(truncated.is_empty());
+        // The cut lands inside the last file's diff: only it is truncated.
+        let (_, truncated) = unseen_files(patch, 0, patch.len() - 3);
+        assert_eq!(truncated, ["Plan b/c.png"]);
+    }
+
+    #[test]
+    fn unseen_files_lists_a_type_change_once() {
+        let patch = "\ndiff --git a/l b/l\ndeleted file mode 100644\n-x\n\
+            diff --git a/l b/l\nnew file mode 120000\n+y\n";
+        let (_, truncated) = unseen_files(patch, 10, 0);
+        assert_eq!(truncated, ["l"]);
+    }
 
     #[test]
     fn unquote_plain_path_is_unchanged() {
