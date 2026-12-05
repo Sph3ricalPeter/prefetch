@@ -56,6 +56,8 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
   const stage = useRepoStore((s) => s.stage);
   const loadStatus = useRepoStore((s) => s.loadStatus);
   const [isSuggesting, setIsSuggesting] = useState(false);
+  // Files the last suggestion couldn't read; shown while its subject is untouched.
+  const [unseen, setUnseen] = useState<{ subject: string; binary: string[]; truncated: string[] } | null>(null);
   const suggestBody = useRepoStore((s) => s.suggestBody);
   const setSuggestBody = useRepoStore((s) => s.setSuggestBody);
 
@@ -206,7 +208,7 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
         commitDescription: s.commitDescription,
         headCommitId: s.headCommitId,
       };
-      const { subject, body } = await suggestCommitMessage(aiModel, writeBrief, suggestBody);
+      const { subject, body, binary, truncated } = await suggestCommitMessage(aiModel, writeBrief, suggestBody);
       if (writeBrief) await loadStatus();
       // Repo switched, user typed, or HEAD moved while claude ran — the result is stale.
       const now = useRepoStore.getState();
@@ -222,6 +224,7 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
       setCommitMessage(subject);
       setCommitDescription(description);
       persistDraft(subject, description);
+      setUnseen(binary.length + truncated.length > 0 ? { subject, binary, truncated } : null);
     } catch (e) {
       showError(writeBrief ? "Summarize changes" : "Suggest commit message", e);
     } finally {
@@ -446,6 +449,8 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
         </div>
       )}
 
+      {unseen && unseen.subject === commitMessage && <UnseenWarning {...unseen} />}
+
       {!isOperationInProgress && (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -533,6 +538,38 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
       )}
       </div>
     </>
+  );
+}
+
+/** The suggested message may leave out changes Claude couldn't read. */
+function UnseenWarning({ binary, truncated }: { binary: string[]; truncated: string[] }) {
+  const count = binary.length + truncated.length;
+  const groups = [
+    { label: "Binary (only that it changed)", files: binary },
+    { label: "Diff too large (names only)", files: truncated },
+  ].filter((g) => g.files.length > 0);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="flex cursor-default items-center gap-2 px-1">
+          <AlertTriangle className="h-3 w-3 shrink-0 text-yellow-500" />
+          <span className="text-xs text-yellow-500">
+            Message may be incomplete: Claude couldn't read {count} file{count !== 1 ? "s" : ""}
+          </span>
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start" className="max-w-sm">
+        {groups.map((g) => (
+          <div key={g.label} className="mb-1 last:mb-0">
+            <p className="text-xs font-medium">{g.label}</p>
+            {g.files.slice(0, 10).map((f) => (
+              <p key={f} className="truncate text-label text-dim">{f}</p>
+            ))}
+            {g.files.length > 10 && <p className="text-label text-faint">and {g.files.length - 10} more</p>}
+          </div>
+        ))}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

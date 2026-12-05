@@ -62,6 +62,11 @@ pub struct CommitSuggestion {
     pub subject: String,
     /// Why, from the Change Brief the message was written from.
     pub body: String,
+    /// Staged files whose diff says only that they changed (binaries, LFS
+    /// pointers), so the message can't say how.
+    pub binary: Vec<String>,
+    /// Staged files the diff size cap cut off: the model saw their names only.
+    pub truncated: Vec<String>,
 }
 
 /// Commit message for the staged diff. With `write_brief` (Summarize on the
@@ -80,9 +85,17 @@ pub fn suggest_commit_message(
 ) -> Result<CommitSuggestion, AppError> {
     // Stat first so every file stays visible even if the diff gets truncated.
     // Wide stat: without a TTY git shortens long paths to ".../tail".
+    // Unquoted paths so `unseen_files` can read them from the headers.
     let staged = capture(
         repo_path,
-        &["diff", "--cached", "--stat=1000", "--patch"],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--cached",
+            "--stat=1000",
+            "--patch",
+        ],
         &[],
     )?;
     if staged.trim().is_empty() {
@@ -95,10 +108,10 @@ pub fn suggest_commit_message(
         .transpose()?;
     // Summarize always sees every brief: agent ones are input it may keep,
     // rewrite or drop, not territory it has to stay out of.
-    let stdout = if let Some(split) = split {
+    let (stdout, (binary, truncated)) = if let Some(split) = split {
         let unstaged = capture(repo_path, &["diff", "--stat=1000", "--patch"], &[])?;
         let input = format!(
-            "=== STAGED (this commit) ===\n{staged}\n\
+            "{STAGED_HEADER}{staged}\n\
              === UNSTAGED (not in this commit) ===\n{unstaged}{}",
             untracked_text(repo_path)?
         );
@@ -115,13 +128,17 @@ pub fn suggest_commit_message(
         instructions.push_str(MESSAGE_WITH_BRIEF);
         instructions.push_str(&message_format(with_body));
         instructions.push_str(JSON_ONLY);
+        let input_len = input.len();
+        let full = with_instructions(&instructions, input);
+        // The staged diff sits after the instructions, so less of it fits the cap.
+        let unseen = unseen_files(&staged, full.len() - input_len + STAGED_HEADER.len());
         let raw = run_claude(
             repo_path,
             claude,
             model,
             STDIN_PROMPT,
             BRIEF_SYSTEM_PROMPT,
-            with_instructions(&instructions, input),
+            full,
         )?;
         tracing::debug!(%raw, "summarize output");
         let summary = brief::parse_summary(&raw)?;
@@ -130,15 +147,70 @@ pub fn suggest_commit_message(
             return Err(AppError::Other("Claude returned an empty message".into()));
         }
         brief::apply_summary(repo_path, &split.agents, &summary)?;
-        summary.message
+        (summary.message, unseen)
     } else {
         let briefs = brief::staged_briefs(repo_path)?;
         let prompt = intent_prompt(&branch, &brief::prompt_context(&briefs), with_body);
-        run_claude(repo_path, claude, model, &prompt, SYSTEM_PROMPT, staged)?
+        let unseen = unseen_files(&staged, 0);
+        let raw = run_claude(repo_path, claude, model, &prompt, SYSTEM_PROMPT, staged)?;
+        (raw, unseen)
     };
     let (subject, body) = parse_suggestion(&stdout)
         .ok_or_else(|| AppError::Other("Claude returned an empty message".into()))?;
-    Ok(CommitSuggestion { subject, body })
+    Ok(CommitSuggestion {
+        subject,
+        body,
+        binary,
+        truncated,
+    })
+}
+
+const STAGED_HEADER: &str = "=== STAGED (this commit) ===\n";
+
+/// Files in `patch` (which starts at byte `offset` of the model's input) the
+/// model can't describe: `(binary, truncated)`. Binary means modified binaries
+/// and LFS pointers; added or deleted ones are described by name. Truncated
+/// means any part of the file's diff is past the [`MAX_DIFF_BYTES`] cut.
+fn unseen_files(patch: &str, offset: usize) -> (Vec<String>, Vec<String>) {
+    // Diff lines start with ` `, `+` or `-`, so a header can't be content.
+    let starts: Vec<usize> = patch
+        .match_indices("\ndiff --git ")
+        .map(|(i, _)| i + 1)
+        .collect();
+    let (mut binary, mut truncated) = (Vec::new(), Vec::new());
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(patch.len());
+        let chunk = &patch[start..end];
+        let path = header_path(chunk.lines().next().unwrap_or_default());
+        if offset + end > MAX_DIFF_BYTES {
+            truncated.push(path);
+        } else if (chunk.contains("\nBinary files ")
+            || chunk.contains("version https://git-lfs.github.com/spec/"))
+            && !chunk.contains("\nnew file mode")
+            && !chunk.contains("\ndeleted file mode")
+        {
+            binary.push(path);
+        }
+    }
+    (binary, truncated)
+}
+
+/// The new path from a `diff --git a/<old> b/<new>` header.
+fn header_path(header: &str) -> String {
+    let rest = header.trim_start_matches("diff --git ");
+    // Same path both sides: "a/X b/X", so X is (len - 5) / 2 long. This
+    // stays right when X itself contains " b/".
+    let n = rest.len().saturating_sub(5) / 2;
+    if let (Some(a), Some(b)) = (rest.get(2..2 + n), rest.get(2 + n..)) {
+        if b.strip_prefix(" b/") == Some(a) {
+            return a.to_string();
+        }
+    }
+    // A rename, or quoted (a tab or quote in the name).
+    rest.rsplit_once(" b/")
+        .map_or(rest, |(_, b)| b)
+        .trim_matches('"')
+        .to_string()
 }
 
 /// Brief instructions can be long (the spec, other briefs, file lists), too
@@ -713,6 +785,25 @@ mod tests {
         ] {
             assert!(!valid_model(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn unseen() {
+        let patch = " a.blend | Bin\n\n\
+            diff --git a/a.blend b/a.blend\nindex 1..2 100644\n\
+            Binary files a/a.blend and b/a.blend differ\n\
+            diff --git a/new.png b/new.png\nnew file mode 100644\n\
+            Binary files /dev/null and b/new.png differ\n\
+            diff --git a/x b/y.fbx b/x b/y.fbx\nindex 1..2 100644\n\
+            --- a/x b/y.fbx\n+++ b/x b/y.fbx\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n\
+            -oid sha256:1\n+oid sha256:2\n\
+            diff --git a/old.cs b/new.cs\nsimilarity index 90%\n+code\n";
+        let (binary, truncated) = unseen_files(patch, 0);
+        assert_eq!(binary, ["a.blend", "x b/y.fbx"]);
+        assert!(truncated.is_empty());
+        // Cap lands inside the rename's diff: only it is cut.
+        let (_, truncated) = unseen_files(patch, MAX_DIFF_BYTES - patch.len() + 3);
+        assert_eq!(truncated, ["new.cs"]);
     }
 
     #[test]

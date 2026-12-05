@@ -472,4 +472,8 @@ export interface CommitSuggestion {
   subject: string;
   /** Empty unless a Change Brief supplied the intent. */
   body: string;
+  /** Modified binaries / LFS pointers: Claude saw only that they changed. */
+  binary: string[];
+  /** Past the diff size cap: Claude saw their names only. */
+  truncated: string[];
 }
