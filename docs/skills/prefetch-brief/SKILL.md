@@ -38,7 +38,7 @@ Several agents can work in the same working tree at once. Each one keeps its own
 
 - Write the whole file again after each meaningful batch of edits, and before you end your turn.
 - Read your file before you write it again. When the user summarizes their changes, Prefetch may rewrite your draft. Keep its corrections and add your new work.
-- If the file is gone, Prefetch used it for a commit, or dropped it because nothing it described was still in the diff. Write a new file that describes only the work that is still uncommitted.
+- If the file is gone, Prefetch used it for a commit, dropped it because nothing it described was still in the diff, or set it aside as `<slug>.json.unread` because it did not match the Format below. Write a new file that describes only the work that is still uncommitted.
 
 ## Format
 

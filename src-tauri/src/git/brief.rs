@@ -509,18 +509,25 @@ fn tiered_drafts(repo: &Repository) -> (Vec<Brief>, Vec<BrokenDraft>) {
 }
 
 /// A file in `wip/` that isn't a brief: bad JSON, or a shape the agent made up.
-/// Summarize reads its text for the reasons in it, then deletes it.
+/// Summarize reads its text for the reasons in it, then sets it aside.
 pub struct BrokenDraft {
     path: PathBuf,
     /// File name, for messages and the prompt.
     pub name: String,
-    pub text: String,
+    raw: Vec<u8>,
     error: String,
 }
 
-/// Text of a draft. Lossy, so one in the wrong encoding still reaches Summarize.
-fn draft_text(path: &Path) -> std::io::Result<String> {
-    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+impl BrokenDraft {
+    /// Lossy, so a draft in the wrong encoding still reaches Summarize.
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.raw)
+    }
+}
+
+/// Windows shells write UTF-8 with a byte order mark, which JSON doesn't allow.
+fn parse_draft(raw: &[u8]) -> Result<Brief, serde_json::Error> {
+    serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw))
 }
 
 /// Drafts with the file each came from, plus the ones that don't parse. A
@@ -544,21 +551,21 @@ fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<BrokenDraft>) {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let text = match draft_text(&path) {
-            Ok(t) => t,
+        let raw = match fs::read(&path) {
+            Ok(r) => r,
             // Removed since the listing (a commit or Summarize used it).
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 broken.push(BrokenDraft {
                     path,
                     name,
-                    text: String::new(),
+                    raw: Vec::new(),
                     error: e.to_string(),
                 });
                 continue;
             }
         };
-        match serde_json::from_str::<Brief>(&text) {
+        match parse_draft(&raw) {
             Ok(mut b) => {
                 b.session = path
                     .file_stem()
@@ -570,7 +577,7 @@ fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<BrokenDraft>) {
             Err(e) => broken.push(BrokenDraft {
                 path,
                 name,
-                text,
+                raw,
                 error: e.to_string(),
             }),
         }
@@ -813,7 +820,7 @@ fn stored_note(repo: &Repository, sha: &str) -> Vec<Brief> {
 
 /// For regenerating a commit's brief: the agent briefs in its note, which are
 /// kept as they are, and the files they don't cover, which the inferred brief
-/// describes. Errors when agents cover every file.
+/// describes.
 pub fn commit_split(path: &str, sha: &str) -> Result<WipSplit, AppError> {
     let repo = Repository::open(path)?;
     let commit = repo.find_commit(git2::Oid::from_str(sha)?)?;
@@ -1051,8 +1058,8 @@ pub fn parse_summary(raw: &str) -> Result<Summary, AppError> {
 /// changed file no agent draft claims afterwards. Every story Claude sends
 /// replaces the old one; a missing or malformed one keeps it. `seen` is what
 /// the model saw; a draft its agent changed or removed since then is left as
-/// the agent has it now. Broken drafts it saw are deleted last: their reasons
-/// are in the new briefs, and nothing else could ever clear them.
+/// the agent has it now. Broken drafts it saw are set aside last, or they would
+/// be reported forever once their session has ended.
 pub fn apply_summary(path: &str, seen: &WipSplit, summary: &Summary) -> Result<(), AppError> {
     let shown = &seen.agents;
     let repo = Repository::open(path)?;
@@ -1182,9 +1189,14 @@ pub fn apply_summary(path: &str, seen: &WipSplit, summary: &Summary) -> Result<(
         }
     }
     for b in &seen.broken {
-        // Unreadable or rewritten since: not what the model saw.
-        if draft_text(&b.path).is_ok_and(|now| now == b.text) {
-            fs::remove_file(&b.path).map_err(write_err)?;
+        // Rewritten since: not what the model saw.
+        if !fs::read(&b.path).is_ok_and(|now| now == b.raw) {
+            continue;
+        }
+        // Renamed, not deleted: the model may not have used all of it. The
+        // briefs are saved by now, so a failure only leaves the error showing.
+        if let Err(e) = fs::rename(&b.path, b.path.with_extension("json.unread")) {
+            tracing::warn!(draft = %b.name, %e, "broken draft not set aside");
         }
     }
     Ok(())
@@ -1555,10 +1567,16 @@ mod tests {
         fs::write(wip.join("shape.json"), made_up).unwrap();
         fs::write(wip.join("utf16.json"), b"\xff\xfe{\0}\0").unwrap();
         fs::write(wip.join("busy.json"), "{").unwrap();
-        assert_eq!(read_wip(path).unwrap().errors.len(), 3);
+        // A byte order mark is fine; a wrong encoding must not parse into
+        // garbled names.
+        let bom = [b"\xef\xbb\xbf", draft("bom", &[&["c.rs"]]).as_bytes()].concat();
+        fs::write(wip.join("bom.json"), bom).unwrap();
+        let latin1 = [&br#"{"intent":{"title":"caf"#[..], b"\xe9\"}}"].concat();
+        fs::write(wip.join("latin1.json"), latin1).unwrap();
+        assert_eq!(read_wip(path).unwrap().errors.len(), 4);
 
         let seen = wip_split(path).unwrap();
-        assert!(seen.broken.iter().any(|b| b.text == made_up));
+        assert!(seen.broken.iter().any(|b| b.text() == made_up));
         assert_eq!(seen.unclaimed, ["a.rs"]);
         // busy's agent was mid-write, and finishes while Claude runs.
         fs::write(wip.join("busy.json"), draft("busy", &[&["b.rs"]])).unwrap();
@@ -1571,8 +1589,9 @@ mod tests {
         let after = read_wip(path).unwrap();
         assert!(after.errors.is_empty(), "{:?}", after.errors);
         let sessions: Vec<&str> = after.briefs.iter().map(|b| b.session.as_str()).collect();
-        assert_eq!(sessions, ["busy", INFERRED]);
-        assert!(!wip.join("shape.json").exists() && !wip.join("utf16.json").exists());
+        assert_eq!(sessions, ["bom", "busy", INFERRED]);
+        let kept = fs::read_to_string(wip.join("shape.json.unread")).unwrap();
+        assert_eq!(kept, made_up);
     }
 
     #[test]

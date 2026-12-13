@@ -16,6 +16,9 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 const MAX_DIFF_BYTES: usize = 100 * 1024;
+/// Broken drafts can be anything an agent dumped in `wip/`; don't let one push
+/// the diff and the reply format past the cap.
+const MAX_BROKEN_BYTES: usize = 16 * 1024;
 
 const SYSTEM_PROMPT: &str = "You write git commit messages. Reply with the message only.";
 
@@ -61,12 +64,13 @@ pub fn claude_path() -> Option<PathBuf> {
 #[derive(Debug, Serialize)]
 pub struct CommitSuggestion {
     pub subject: String,
-    /// Why, from the Change Brief the message was written from.
+    /// Why, from the briefs; empty when no description was asked for.
     pub body: String,
     /// Staged files whose diff says only that they changed (binaries, LFS
     /// pointers), so the message can't say how.
     pub binary: Vec<String>,
-    /// Staged files the diff size cap cut off: the model saw their names only.
+    /// Staged files past the diff size cap: the model saw only their name, or
+    /// for the one it cuts through, part of the diff.
     pub truncated: Vec<String>,
 }
 
@@ -87,7 +91,8 @@ pub fn suggest_commit_message(
     // Stat first so every file stays visible even if the diff gets truncated.
     // Wide stat: without a TTY git shortens long paths to ".../tail".
     // Plain headers whatever the user's diff config, so `unseen_files` can
-    // read paths from them: unquoted, a/ b/ prefixes, no colour codes.
+    // read paths from them: a/ b/ prefixes, no colour codes. quotePath is off
+    // so the model sees non-ASCII names as they are.
     let staged = capture(
         repo_path,
         &[
@@ -292,7 +297,7 @@ struct BriefScope<'a> {
     only: &'a [String],
     /// Summarize: `others` are input the model may keep, rewrite or drop.
     review_others: bool,
-    /// Agent drafts that don't parse: their reasons go into the new brief.
+    /// Agent drafts that don't parse: their reasons go into the new briefs.
     broken: &'a [brief::BrokenDraft],
 }
 
@@ -380,15 +385,19 @@ fn brief_prompt(repo_path: &str, subject: &str, scope: &BriefScope) -> String {
     }
     if !scope.broken.is_empty() {
         prompt.push_str(
-            "\nThese agent drafts are not valid briefs, so no brief covers their files \
-             and they are deleted after this. Whatever they say about changes in the \
-             input (why, risk answers) belongs in your brief. Ignore the rest, and do \
-             not list them under `agents`.\n<broken-drafts>\n",
+            "\nThese agent drafts are not valid briefs and are set aside after this. \
+             Whatever they say about changes in the input (why, risk answers) belongs \
+             in the brief that covers those files: yours, or the agent brief that \
+             already lists them, rewritten. Ignore the rest, and do not list these \
+             drafts under `agents`.\n<broken-drafts>\n",
         );
+        let mut drafts = String::new();
         for b in scope.broken {
-            prompt.push_str(&format!("{}:\n{}\n\n", b.name, b.text));
+            drafts.push_str(&format!("{}:\n{}\n\n", b.name, b.text()));
         }
-        prompt.push_str("</broken-drafts>\n");
+        truncate_bytes(&mut drafts, MAX_BROKEN_BYTES);
+        prompt.push_str(&drafts);
+        prompt.push_str("\n</broken-drafts>\n");
     }
     if !scope.only.is_empty() {
         let lead = if scope.review_others {
@@ -399,6 +408,15 @@ fn brief_prompt(repo_path: &str, subject: &str, scope: &BriefScope) -> String {
         prompt.push_str(&format!("\n{lead}:\n{}\n", scope.only.join("\n")));
     }
     prompt
+}
+
+/// Cut `s` to at most `max` bytes, on a character boundary.
+fn truncate_bytes(s: &mut String, max: usize) {
+    let mut cut = max.min(s.len());
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
 }
 
 fn current_branch(repo_path: &str) -> String {
@@ -422,11 +440,7 @@ fn run_claude(
     }
     // ponytail: naive byte cap; per-file summarization if huge diffs matter
     if input.len() > MAX_DIFF_BYTES {
-        let mut cut = MAX_DIFF_BYTES;
-        while !input.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        input.truncate(cut);
+        truncate_bytes(&mut input, MAX_DIFF_BYTES);
         input.push_str("\n[diff truncated]");
     }
 
@@ -620,6 +634,15 @@ fn parse_suggestion(raw: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncates_on_char_boundary() {
+        for (max, want) in [(0, ""), (2, "a"), (3, "aé"), (99, "aéb")] {
+            let mut s = "aéb".to_string();
+            truncate_bytes(&mut s, max);
+            assert_eq!(s, want);
+        }
+    }
 
     /// Throwaway repo: one commit, then a destructive schema edit and a new
     /// README left uncommitted.

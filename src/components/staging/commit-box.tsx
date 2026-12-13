@@ -5,7 +5,7 @@ import { useProfileStore } from "@/stores/profile-store";
 import { getBriefSync, getTokenInfo, setBriefSync, suggestCommitMessage, syncBriefs } from "@/lib/commands";
 import { showError } from "@/lib/toast";
 import type { TokenInfo } from "@/lib/commands";
-import type { CommitSuggestion, FileStatus } from "@/types/git";
+import type { FileStatus } from "@/types/git";
 import {
   Tooltip,
   TooltipTrigger,
@@ -57,11 +57,8 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
   const stage = useRepoStore((s) => s.stage);
   const loadStatus = useRepoStore((s) => s.loadStatus);
   const [isSuggesting, setIsSuggesting] = useState(false);
-  // Files the last suggestion couldn't read; shown while its subject and the
-  // staged set it was written for stand.
-  const [unseen, setUnseen] = useState<
-    (Pick<CommitSuggestion, "subject" | "binary" | "truncated"> & { staged: string }) | null
-  >(null);
+  const unseen = useRepoStore((s) => s.unseenFiles);
+  const setUnseen = useRepoStore((s) => s.setUnseenFiles);
   const suggestBody = useRepoStore((s) => s.suggestBody);
   const setSuggestBody = useRepoStore((s) => s.setSuggestBody);
 
@@ -175,9 +172,7 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
   const summarizing = briefMode && claudeAvailable && !isOperationInProgress;
   // The Brief tab commits every change, staging what isn't staged yet.
   const unstagedPaths = [...new Set(fileStatuses.filter((f) => !f.is_staged).map((f) => f.path))];
-  const stagedCount = summarizing
-    ? new Set(fileStatuses.map((f) => f.path)).size
-    : fileStatuses.filter((f) => f.is_staged).length;
+  const stagedCount = commitPaths(fileStatuses, summarizing).length;
   const canCommit =
     stagedCount > 0 &&
     commitMessage.trim().length > 0 &&
@@ -212,6 +207,8 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
         commitDescription: s.commitDescription,
         headCommitId: s.headCommitId,
       };
+      // Keyed before the call: what's staged while Claude runs isn't in the message.
+      const staged = stagedKey(s.fileStatuses, writeBrief);
       const { subject, body, binary, truncated } = await suggestCommitMessage(aiModel, writeBrief, suggestBody);
       if (writeBrief) await loadStatus();
       // Repo switched, user typed, or HEAD moved while claude ran — the result is stale.
@@ -228,7 +225,6 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
       setCommitMessage(subject);
       setCommitDescription(description);
       persistDraft(subject, description);
-      const staged = stagedKey(now.fileStatuses, writeBrief);
       setUnseen(binary.length + truncated.length > 0 ? { subject, binary, truncated, staged } : null);
     } catch (e) {
       showError(writeBrief ? "Summarize changes" : "Suggest commit message", e);
@@ -550,10 +546,12 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
 }
 
 /** The files a commit would take: every change when summarizing, else the staged ones. */
-function stagedKey(fileStatuses: FileStatus[], all: boolean) {
-  const paths = fileStatuses.filter((f) => all || f.is_staged).map((f) => f.path);
-  return [...new Set(paths)].sort().join("\n");
+function commitPaths(fileStatuses: FileStatus[], all: boolean) {
+  return [...new Set(fileStatuses.filter((f) => all || f.is_staged).map((f) => f.path))];
 }
+
+const stagedKey = (fileStatuses: FileStatus[], all: boolean) =>
+  commitPaths(fileStatuses, all).sort().join("\n");
 
 /** The suggested message may leave out changes Claude couldn't read. */
 function UnseenWarning({ binary, truncated }: { binary: string[]; truncated: string[] }) {

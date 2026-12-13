@@ -470,10 +470,10 @@ export interface WipBriefs {
 
 export interface CommitSuggestion {
   subject: string;
-  /** Empty unless a Change Brief supplied the intent. */
+  /** Empty when no description was asked for. */
   body: string;
   /** Modified binaries / LFS pointers: Claude saw only that they changed. */
   binary: string[];
-  /** Past the diff size cap: Claude saw their names only. */
+  /** Past the diff size cap: Claude saw only the name, or part of the diff. */
   truncated: string[];
 }

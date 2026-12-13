@@ -6,6 +6,7 @@ import type {
   Brief,
   CiJob,
   CommitInfo,
+  CommitSuggestion,
   ConflictContents,
   ConflictState,
   FileDiff,
@@ -518,6 +519,11 @@ interface RepoState {
 
   commitMessage: string;
   commitDescription: string;
+  /** Files the last suggestion couldn't read; shown while its subject and the
+   *  staged set it was written for stand. */
+  unseenFiles:
+    | (Pick<CommitSuggestion, "subject" | "binary" | "truncated"> & { staged: string })
+    | null;
 
   /** When true, the next commit amends HEAD instead of creating a new one */
   amendMode: boolean;
@@ -681,6 +687,7 @@ interface RepoState {
   clearFilter: () => void;
   setCommitMessage: (msg: string) => void;
   setCommitDescription: (desc: string) => void;
+  setUnseenFiles: (unseen: RepoState["unseenFiles"]) => void;
   setAmendMode: (on: boolean) => void;
   loadStashes: () => Promise<void>;
   selectStash: (index: number) => Promise<void>;
@@ -918,6 +925,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
   filterQuery: "",
   commitMessage: "",
   commitDescription: "",
+  unseenFiles: null,
   amendMode: false,
   stashes: [],
   selectedStashIndex: null,
@@ -999,6 +1007,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
       story: null,
       commitMessage: "",
       commitDescription: "",
+      unseenFiles: null,
       amendMode: false,
       lfsInfo: null,
       forgeStatus: null,
@@ -1889,6 +1898,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
         wipBriefs: wip,
         commitMessage: "",
         commitDescription: "",
+        unseenFiles: null,
         amendMode: false,
         selectedFilePath: null,
         activeDiff: null,
@@ -1937,6 +1947,7 @@ export const useRepoStore = create<RepoState>()((set, get) => ({
   clearFilter: () => set({ filterInput: "", filterQuery: "" }),
   setCommitMessage: (msg) => set({ commitMessage: msg }),
   setCommitDescription: (desc) => set({ commitDescription: desc }),
+  setUnseenFiles: (unseenFiles) => set({ unseenFiles }),
 
   setAmendMode: (on) => {
     if (on) {
