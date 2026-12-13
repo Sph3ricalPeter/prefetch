@@ -495,25 +495,42 @@ fn wip_dir(repo: &Repository) -> PathBuf {
     repo.path().join("prefetch").join("wip")
 }
 
-/// Drafts with their tiers, for the commit-message prompts. A broken
-/// risk.json is reported in the WIP view; here it just means no rules.
-fn tiered_drafts(repo: &Repository) -> Vec<Brief> {
+/// Drafts with their tiers, for the commit-message prompts, and the ones that
+/// don't parse. A broken risk.json is reported in the WIP view; here it just
+/// means no rules.
+fn tiered_drafts(repo: &Repository) -> (Vec<Brief>, Vec<BrokenDraft>) {
     let rules = RiskRules::load(repo).unwrap_or_default();
-    read_wip_files(&wip_dir(repo))
-        .0
+    let (drafts, broken) = read_wip_files(&wip_dir(repo));
+    let drafts = drafts
         .into_iter()
         .map(|(_, b)| b.with_tiers(&rules))
-        .collect()
+        .collect();
+    (drafts, broken)
 }
 
-/// Drafts with the file each came from, plus `file.json: reason` for the ones
-/// that don't parse. A draft's session is always its file stem: the JSON can't
-/// claim to be another session's draft (or point outside `wip/`).
-fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<String>) {
+/// A file in `wip/` that isn't a brief: bad JSON, or a shape the agent made up.
+/// Summarize reads its text for the reasons in it, then deletes it.
+pub struct BrokenDraft {
+    path: PathBuf,
+    /// File name, for messages and the prompt.
+    pub name: String,
+    pub text: String,
+    error: String,
+}
+
+/// Text of a draft. Lossy, so one in the wrong encoding still reaches Summarize.
+fn draft_text(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
+/// Drafts with the file each came from, plus the ones that don't parse. A
+/// draft's session is always its file stem: the JSON can't claim to be another
+/// session's draft (or point outside `wip/`).
+fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<BrokenDraft>) {
     let mut out = Vec::new();
-    let mut errors = Vec::new();
+    let mut broken = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return (out, errors);
+        return (out, broken);
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
@@ -527,10 +544,21 @@ fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<String>) {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let parsed = fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Brief>(&t).map_err(|e| e.to_string()));
-        match parsed {
+        let text = match draft_text(&path) {
+            Ok(t) => t,
+            // Removed since the listing (a commit or Summarize used it).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                broken.push(BrokenDraft {
+                    path,
+                    name,
+                    text: String::new(),
+                    error: e.to_string(),
+                });
+                continue;
+            }
+        };
+        match serde_json::from_str::<Brief>(&text) {
             Ok(mut b) => {
                 b.session = path
                     .file_stem()
@@ -539,7 +567,12 @@ fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<String>) {
                     .into();
                 out.push((path, b.normalized()));
             }
-            Err(e) => errors.push(format!("{name}: {e}")),
+            Err(e) => broken.push(BrokenDraft {
+                path,
+                name,
+                text,
+                error: e.to_string(),
+            }),
         }
     }
     // The inferred draft was narrowed when written, but an agent may have
@@ -556,13 +589,17 @@ fn read_wip_files(dir: &Path) -> (Vec<(PathBuf, Brief)>, Vec<String>) {
             out.insert(pos, (path, b));
         }
     }
-    (out, errors)
+    (out, broken)
 }
 
 /// All drafts for the working tree, for the Brief view.
 pub fn read_wip(path: &str) -> Result<WipBriefs, AppError> {
     let repo = Repository::open(path)?;
-    let (drafts, mut errors) = read_wip_files(&wip_dir(&repo));
+    let (drafts, broken) = read_wip_files(&wip_dir(&repo));
+    let mut errors: Vec<String> = broken
+        .iter()
+        .map(|b| format!("{}: {}", b.name, b.error))
+        .collect();
     let rules = RiskRules::load(&repo).unwrap_or_else(|e| {
         errors.push(e);
         RiskRules::default()
@@ -627,6 +664,7 @@ pub fn staged_briefs(path: &str) -> Result<Vec<Brief>, AppError> {
     let diff = repo.diff_tree_to_index(head.as_ref(), None, None)?;
     let staged = diff_paths(&diff);
     Ok(tiered_drafts(&repo)
+        .0
         .iter()
         .filter_map(|b| b.restricted_to(&staged))
         .collect())
@@ -792,6 +830,7 @@ pub fn commit_split(path: &str, sha: &str) -> Result<WipSplit, AppError> {
         agents,
         inferred: inferred.into_iter().next(),
         unclaimed,
+        broken: Vec::new(),
     })
 }
 
@@ -1010,14 +1049,17 @@ pub fn parse_summary(raw: &str) -> Result<Summary, AppError> {
 /// Write Summarize's edits: rewritten agent drafts, dropped ones deleted, new
 /// stories for the ones it left alone, then the inferred brief for every
 /// changed file no agent draft claims afterwards. Every story Claude sends
-/// replaces the old one; a missing or malformed one keeps it. `shown` is what
+/// replaces the old one; a missing or malformed one keeps it. `seen` is what
 /// the model saw; a draft its agent changed or removed since then is left as
-/// the agent has it now.
-pub fn apply_summary(path: &str, shown: &[Brief], summary: &Summary) -> Result<(), AppError> {
+/// the agent has it now. Broken drafts it saw are deleted last: their reasons
+/// are in the new briefs, and nothing else could ever clear them.
+pub fn apply_summary(path: &str, seen: &WipSplit, summary: &Summary) -> Result<(), AppError> {
+    let shown = &seen.agents;
     let repo = Repository::open(path)?;
     let dir = wip_dir(&repo);
     let write_err = |e: std::io::Error| AppError::Other(format!("Write brief: {e}"));
     let fresh: Vec<Brief> = tiered_drafts(&repo)
+        .0
         .into_iter()
         .filter(|b| b.session != INFERRED)
         .collect();
@@ -1133,13 +1175,19 @@ pub fn apply_summary(path: &str, shown: &[Brief], summary: &Summary) -> Result<(
                 ..generated.clone()
             };
             b.restory(generated.story.as_ref());
-            write_inferred(path, &b, &split.unclaimed)
+            write_inferred(path, &b, &split.unclaimed)?;
         }
         None => {
             let _ = fs::remove_file(dir.join(format!("{INFERRED}.json")));
-            Ok(())
         }
     }
+    for b in &seen.broken {
+        // Unreadable or rewritten since: not what the model saw.
+        if draft_text(&b.path).is_ok_and(|now| now == b.text) {
+            fs::remove_file(&b.path).map_err(write_err)?;
+        }
+    }
+    Ok(())
 }
 
 /// Session name of the brief Prefetch infers for the working tree.
@@ -1152,13 +1200,15 @@ pub struct WipSplit {
     pub agents: Vec<Brief>,
     pub inferred: Option<Brief>,
     pub unclaimed: Vec<String>,
+    /// Drafts that don't parse; always empty for a commit.
+    pub broken: Vec<BrokenDraft>,
 }
 
 pub fn wip_split(path: &str) -> Result<WipSplit, AppError> {
     let repo = Repository::open(path)?;
-    let (inferred, agents): (Vec<Brief>, Vec<Brief>) = tiered_drafts(&repo)
-        .into_iter()
-        .partition(|b| b.session == INFERRED);
+    let (drafts, broken) = tiered_drafts(&repo);
+    let (inferred, agents): (Vec<Brief>, Vec<Brief>) =
+        drafts.into_iter().partition(|b| b.session == INFERRED);
     let claimed: HashSet<&String> = agents.iter().flat_map(|b| b.files()).collect();
     let mut unclaimed: Vec<String> = dirty_paths(&repo)?
         .into_iter()
@@ -1169,6 +1219,7 @@ pub fn wip_split(path: &str) -> Result<WipSplit, AppError> {
         agents,
         inferred: inferred.into_iter().next(),
         unclaimed,
+        broken,
     })
 }
 
@@ -1379,7 +1430,7 @@ mod tests {
         let inferred = serde_json::json!({"intent": {"title": "inf"}, "inferred": true,
             "intents": [{"title": "i0", "files": ["e.rs"]}], "story": story("Inferred", "e.rs")});
         fs::write(wip.join("inferred.json"), inferred.to_string()).unwrap();
-        let agents = wip_split(path).unwrap().agents;
+        let seen = wip_split(path).unwrap();
 
         // Intents left alone come back as stories only. A step pointing at
         // another brief's file is dropped; a malformed story keeps the old one.
@@ -1397,7 +1448,7 @@ mod tests {
         let s = parse_summary(raw).unwrap();
         // A bad story never fails the summary or its message.
         assert_eq!(s.message, "feat: x");
-        apply_summary(path, &agents, &s).unwrap();
+        apply_summary(path, &seen, &s).unwrap();
 
         let briefs = read_wip(path).unwrap().briefs;
         let by = |s: &str| briefs.iter().find(|b| b.session == s).unwrap();
@@ -1420,7 +1471,7 @@ mod tests {
         assert_eq!(steps(INFERRED), ["Inferred"]);
 
         // Summarize again, after the work moved on: the new stories replace these.
-        let agents = wip_split(path).unwrap().agents;
+        let seen = wip_split(path).unwrap();
         let s = parse_summary(
             r#"{"brief": {"intent": {"title": "inf"}, "intents": [{"title": "i0", "files": ["e.rs"]}],
                  "story": {"steps": [{"title": "Again", "code": ["e.rs"]}]}},
@@ -1428,7 +1479,7 @@ mod tests {
                 "message": "feat: y"}"#,
         )
         .unwrap();
-        apply_summary(path, &agents, &s).unwrap();
+        apply_summary(path, &seen, &s).unwrap();
         let briefs = read_wip(path).unwrap().briefs;
         let by = |s: &str| briefs.iter().find(|b| b.session == s).unwrap();
         assert_eq!(by("told").story.as_ref().unwrap().steps[0].title, "Again");
@@ -1454,7 +1505,7 @@ mod tests {
         fs::write(wip.join("dup.json"), draft("dup", &[&["f.rs"], &["f.rs"]])).unwrap();
         fs::write(wip.join("gone.json"), draft("gone", &[&["c.rs"]])).unwrap();
         fs::write(wip.join("busy.json"), draft("busy", &[&["g.rs"]])).unwrap();
-        let agents = wip_split(path).unwrap().agents;
+        let seen = wip_split(path).unwrap();
 
         // The rewrite merges in share's a.rs and the free d.rs.
         let s = parse_summary(
@@ -1470,7 +1521,7 @@ mod tests {
             draft("busy", &[&["g.rs"], &["h.rs"]]),
         )
         .unwrap();
-        apply_summary(path, &agents, &s).unwrap();
+        apply_summary(path, &seen, &s).unwrap();
 
         let briefs = read_wip(path).unwrap().briefs;
         let by = |s: &str| briefs.iter().find(|b| b.session == s);
@@ -1489,6 +1540,39 @@ mod tests {
             .contains("h.rs"));
         // Only the dropped draft's c.rs is left for inference.
         assert_eq!(by(INFERRED).unwrap().intents[0].files, ["c.rs"]);
+    }
+
+    #[test]
+    fn summary_clears_the_broken_drafts_it_saw() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.to_str().unwrap();
+        git(dir, &["init", "-q"]);
+        fs::write(dir.join("a.rs"), "x").unwrap();
+        let wip = dir.join(".git/prefetch/wip");
+        fs::create_dir_all(&wip).unwrap();
+        let made_up = r#"{"summary":"Checked the site","files":["a.rs"]}"#;
+        fs::write(wip.join("shape.json"), made_up).unwrap();
+        fs::write(wip.join("utf16.json"), b"\xff\xfe{\0}\0").unwrap();
+        fs::write(wip.join("busy.json"), "{").unwrap();
+        assert_eq!(read_wip(path).unwrap().errors.len(), 3);
+
+        let seen = wip_split(path).unwrap();
+        assert!(seen.broken.iter().any(|b| b.text == made_up));
+        assert_eq!(seen.unclaimed, ["a.rs"]);
+        // busy's agent was mid-write, and finishes while Claude runs.
+        fs::write(wip.join("busy.json"), draft("busy", &[&["b.rs"]])).unwrap();
+        let s = parse_summary(
+            r#"{"brief":{"intent":{"title":"inf"},"intents":[{"title":"i","files":["a.rs"]}]},"message":"fix: x"}"#,
+        )
+        .unwrap();
+        apply_summary(path, &seen, &s).unwrap();
+
+        let after = read_wip(path).unwrap();
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
+        let sessions: Vec<&str> = after.briefs.iter().map(|b| b.session.as_str()).collect();
+        assert_eq!(sessions, ["busy", INFERRED]);
+        assert!(!wip.join("shape.json").exists() && !wip.join("utf16.json").exists());
     }
 
     #[test]

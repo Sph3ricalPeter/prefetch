@@ -139,6 +139,7 @@ pub fn suggest_commit_message(
                 others: &split.agents,
                 only: &split.unclaimed,
                 review_others: true,
+                broken: &split.broken,
             },
         );
         instructions.push_str(MESSAGE_WITH_BRIEF);
@@ -166,7 +167,7 @@ pub fn suggest_commit_message(
         if parse_suggestion(&summary.message).is_none() {
             return Err(AppError::Other("Claude returned an empty message".into()));
         }
-        brief::apply_summary(repo_path, &split.agents, &summary)?;
+        brief::apply_summary(repo_path, &split, &summary)?;
         (summary.message, unseen)
     } else {
         let briefs = brief::staged_briefs(repo_path)?;
@@ -291,6 +292,8 @@ struct BriefScope<'a> {
     only: &'a [String],
     /// Summarize: `others` are input the model may keep, rewrite or drop.
     review_others: bool,
+    /// Agent drafts that don't parse: their reasons go into the new brief.
+    broken: &'a [brief::BrokenDraft],
 }
 
 /// Instructions for writing a brief of `subject`, with the project guidance
@@ -374,6 +377,18 @@ fn brief_prompt(repo_path: &str, subject: &str, scope: &BriefScope) -> String {
              only the intents that don't join one, or all of them if every intent joins.\n\
              <other-briefs>\n{json}\n</other-briefs>\n"
         ));
+    }
+    if !scope.broken.is_empty() {
+        prompt.push_str(
+            "\nThese agent drafts are not valid briefs, so no brief covers their files \
+             and they are deleted after this. Whatever they say about changes in the \
+             input (why, risk answers) belongs in your brief. Ignore the rest, and do \
+             not list them under `agents`.\n<broken-drafts>\n",
+        );
+        for b in scope.broken {
+            prompt.push_str(&format!("{}:\n{}\n\n", b.name, b.text));
+        }
+        prompt.push_str("</broken-drafts>\n");
     }
     if !scope.only.is_empty() {
         let lead = if scope.review_others {
@@ -512,6 +527,7 @@ pub fn generate_brief(
             others: &others,
             only: &only,
             review_others: false,
+            broken: &[],
         },
     );
     if only.is_empty() {
@@ -652,18 +668,29 @@ mod tests {
         assert!(!told.steps.is_empty());
     }
 
-    /// No brief yet: one call writes the brief for everything and the message
-    /// for the staged schema change only.
+    /// No valid brief yet: one call writes the brief for everything and the
+    /// message for the staged schema change only. The reason in a broken draft
+    /// moves into the brief, and the draft goes.
     #[test]
     #[ignore]
     fn suggest_writes_brief_live() {
         let Some(claude) = claude_path() else { return };
         let tmp = live_repo();
         let path = tmp.path().to_str().unwrap();
+        let dir = tmp.path().join(".git/prefetch/wip");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("made-up.json"),
+            r#"{"summary":"Dropped users.legacy because the nightly import stopped filling it.","files":["db.sql"]}"#,
+        )
+        .unwrap();
         let s = suggest_commit_message(path, &claude, "haiku", true, true).unwrap();
         println!("{}\n\n{}", s.subject, s.body);
         let wip = brief::read_wip(path).unwrap();
-        println!("{}", serde_json::to_string_pretty(&wip.briefs).unwrap());
+        let briefs = serde_json::to_string_pretty(&wip.briefs).unwrap();
+        println!("{briefs}");
+        assert!(briefs.contains("import"));
+        assert!(wip.errors.is_empty());
         assert!(!s.body.is_empty());
         assert!(wip.briefs[0].inferred);
     }
