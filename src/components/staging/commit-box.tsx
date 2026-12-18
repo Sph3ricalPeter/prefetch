@@ -171,7 +171,7 @@ export function CommitBox({ briefMode = false }: { briefMode?: boolean }) {
   // Without Claude there's no Summarize, so the Brief tab keeps the typed message.
   const summarizing = briefMode && claudeAvailable && !isOperationInProgress;
   // The Brief tab commits every change, staging what isn't staged yet.
-  const unstagedPaths = [...new Set(fileStatuses.filter((f) => !f.is_staged).map((f) => f.path))];
+  const unstagedPaths = commitPaths(fileStatuses.filter((f) => !f.is_staged), true);
   const stagedCount = commitPaths(fileStatuses, summarizing).length;
   const canCommit =
     stagedCount > 0 &&

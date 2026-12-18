@@ -1195,11 +1195,23 @@ pub fn apply_summary(path: &str, seen: &WipSplit, summary: &Summary) -> Result<(
         }
         // Renamed, not deleted: the model may not have used all of it. The
         // briefs are saved by now, so a failure only leaves the error showing.
-        if let Err(e) = fs::rename(&b.path, b.path.with_extension("json.unread")) {
+        if let Err(e) = fs::rename(&b.path, set_aside_path(&b.path)) {
             tracing::warn!(draft = %b.name, %e, "broken draft not set aside");
         }
     }
     Ok(())
+}
+
+/// `<slug>.json.unread`, or `<slug>.json.<n>.unread` if an agent broke the
+/// same draft again: rename would replace the earlier one.
+fn set_aside_path(path: &Path) -> PathBuf {
+    (0..)
+        .map(|n| match n {
+            0 => path.with_extension("json.unread"),
+            n => path.with_extension(format!("json.{n}.unread")),
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.with_extension("json.unread"))
 }
 
 /// Session name of the brief Prefetch infers for the working tree.
@@ -1565,6 +1577,8 @@ mod tests {
         fs::create_dir_all(&wip).unwrap();
         let made_up = r#"{"summary":"Checked the site","files":["a.rs"]}"#;
         fs::write(wip.join("shape.json"), made_up).unwrap();
+        // Set aside by an earlier Summarize: must survive this one.
+        fs::write(wip.join("shape.json.unread"), "earlier").unwrap();
         fs::write(wip.join("utf16.json"), b"\xff\xfe{\0}\0").unwrap();
         fs::write(wip.join("busy.json"), "{").unwrap();
         // A byte order mark is fine; a wrong encoding must not parse into
@@ -1590,8 +1604,10 @@ mod tests {
         assert!(after.errors.is_empty(), "{:?}", after.errors);
         let sessions: Vec<&str> = after.briefs.iter().map(|b| b.session.as_str()).collect();
         assert_eq!(sessions, ["bom", "busy", INFERRED]);
-        let kept = fs::read_to_string(wip.join("shape.json.unread")).unwrap();
+        let kept = fs::read_to_string(wip.join("shape.json.1.unread")).unwrap();
         assert_eq!(kept, made_up);
+        let earlier = fs::read_to_string(wip.join("shape.json.unread")).unwrap();
+        assert_eq!(earlier, "earlier");
     }
 
     #[test]

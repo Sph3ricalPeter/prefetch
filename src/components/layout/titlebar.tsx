@@ -90,8 +90,7 @@ export function Titlebar({ settingsOpen = false, onOpenClone, onOpenSettings }: 
     >
       {/* Left: Brand — extra left padding on macOS for native traffic lights */}
       <div
-        className="flex items-center gap-2.5 pr-4"
-        style={{ paddingLeft: IS_MAC ? 92 : 14 }}
+        className={`flex items-center gap-2.5 pr-4 ${IS_MAC ? "pl-23" : "pl-3.5"}`}
         data-tauri-drag-region
       >
         <div className="flex items-center gap-1.5" data-tauri-drag-region>

@@ -123,6 +123,8 @@ pub fn suggest_commit_message(
         let unstaged = capture(
             repo_path,
             &[
+                "-c",
+                "core.quotePath=false",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
@@ -391,12 +393,14 @@ fn brief_prompt(repo_path: &str, subject: &str, scope: &BriefScope) -> String {
              already lists them, rewritten. Ignore the rest, and do not list these \
              drafts under `agents`.\n<broken-drafts>\n",
         );
-        let mut drafts = String::new();
+        // Each draft gets its own share of the cap: every one is set aside
+        // afterwards, so none may be cut out entirely by a big one before it.
+        let share = MAX_BROKEN_BYTES / scope.broken.len();
         for b in scope.broken {
-            drafts.push_str(&format!("{}:\n{}\n\n", b.name, b.text()));
+            let mut text = b.text().into_owned();
+            truncate_bytes(&mut text, share);
+            prompt.push_str(&format!("{}:\n{}\n\n", b.name, text));
         }
-        truncate_bytes(&mut drafts, MAX_BROKEN_BYTES);
-        prompt.push_str(&drafts);
         prompt.push_str("\n</broken-drafts>\n");
     }
     if !scope.only.is_empty() {
