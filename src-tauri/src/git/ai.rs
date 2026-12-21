@@ -104,6 +104,8 @@ pub fn suggest_commit_message(
             "--no-ext-diff",
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            // LFS pointers are recognised by a context line; diff.context may be 0.
+            "--unified=3",
             "--stat=1000",
             "--patch",
         ],
