@@ -43,6 +43,11 @@ tracing-chrome = "0.7"
 chrono = { version = "0.4.44", default-features = false }
 glob = "0.3"
 
+# Already pulled in by tauri/wry; used directly to lift WKWebView's 60fps cap.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSString"] }
+
 [dev-dependencies]
 tempfile = "3"
 

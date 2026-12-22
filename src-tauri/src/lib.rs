@@ -3,6 +3,8 @@ mod commands;
 mod error;
 mod events;
 mod git;
+#[cfg(target_os = "macos")]
+mod macos_fps;
 mod oauth;
 mod tracing_setup;
 mod watcher;
@@ -63,8 +65,14 @@ pub fn run() {
                     }
                 }
             }
-            // Suppress unused variable warning on macOS
-            let _ = app;
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window("main") {
+                    // SAFETY: Tauri hands us its live WKWebView on the main thread.
+                    window.with_webview(|wv| unsafe { macos_fps::unlock(wv.inner()) })?;
+                }
+            }
             Ok(())
         })
         .manage(AppState {
