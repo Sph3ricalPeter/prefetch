@@ -625,7 +625,7 @@ function useLastFetch(): { lastFetch: number | null; refreshLastFetch: () => voi
   return { lastFetch: last.ts, refreshLastFetch };
 }
 
-/** Change 5: Collapsed dropdown for all actions when window is narrow */
+/** Collapsed dropdown for all actions when window is narrow */
 function CollapsedActionsDropdown({
   lastFetch,
   refreshLastFetch,

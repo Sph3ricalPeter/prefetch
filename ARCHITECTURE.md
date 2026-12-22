@@ -39,12 +39,13 @@ prefetch/
 │   ├── build.rs                        # Tauri build script
 │   ├── capabilities/
 │   │   └── default.json                # Plugin permissions
-│   ├── icons/                          # App icons (placeholder)
+│   ├── icons/                          # App icons, generated from assets/icon.svg
 │   └── src/
 │       ├── main.rs                     # Desktop entry point (calls lib::run)
 │       ├── lib.rs                      # App setup: plugin registration, modules
 │       ├── error.rs                    # AppError enum with Serialize impl
 │       ├── events.rs                   # IPC event name constants
+│       ├── macos_fps.rs                # macOS: lifts the 60fps webview cap
 │       ├── commands/
 │       │   └── mod.rs                  # Tauri command handlers (per domain)
 │       └── git/

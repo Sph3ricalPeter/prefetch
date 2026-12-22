@@ -1,5 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- App icon source. Sizes of 32px and below use icon-small.svg. -->
+  <!-- App icon source. Sizes of 32px and below use icon-small.svg.
+       `tauri icon` renders every size from this file, so afterwards put the small sizes
+       back: 32x32.png, Square30x30Logo.png, and the 16-32px layers of icon.ico and icon.icns. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1c1c1d"/>

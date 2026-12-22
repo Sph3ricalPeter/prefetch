@@ -70,7 +70,11 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     // SAFETY: Tauri hands us its live WKWebView on the main thread.
-                    window.with_webview(|wv| unsafe { macos_fps::unlock(wv.inner()) })?;
+                    let result = window.with_webview(|wv| unsafe { macos_fps::unlock(wv.inner()) });
+                    // An optional tweak must never stop the app from starting.
+                    if let Err(e) = result {
+                        tracing::warn!("webview stays capped at 60fps: {e}");
+                    }
                 }
             }
             Ok(())
