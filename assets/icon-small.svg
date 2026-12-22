@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Simplified app icon for 32px and below: no bevel, heavier strokes. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1c1d"/>
+      <stop offset="0.55" stop-color="#0b0b0b"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#e8edf2"/>
+      <stop offset="0.22" stop-color="#8b939b"/>
+      <stop offset="0.5" stop-color="#23262a"/>
+      <stop offset="0.78" stop-color="#767d85"/>
+      <stop offset="1" stop-color="#d3d9df"/>
+    </linearGradient>
+    <linearGradient id="main" gradientUnits="userSpaceOnUse" x1="42" y1="18" x2="54" y2="84">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cfd5db"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <rect x="12" y="12" width="1000" height="1000" rx="220" fill="none" stroke="url(#rim)" stroke-width="24"/>
+  <g transform="translate(512 512) scale(10.6) translate(-50 -50)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M72 21V26C72 42 50 38 50 56" stroke="#7d858d" stroke-width="13"/>
+      <path d="M28 21V26C28 42 50 38 50 56V78M31 60L50 79L69 60" stroke="url(#main)" stroke-width="13"/>
+  </g>
+</svg>

@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Simplified app icon for 32px and below: no bevel, heavier strokes. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#191919"/>
+      <stop offset="0" stop-color="#1c1c1d"/>
       <stop offset="0.55" stop-color="#0b0b0b"/>
       <stop offset="1" stop-color="#000000"/>
     </linearGradient>
@@ -12,52 +13,15 @@
       <stop offset="0.78" stop-color="#767d85"/>
       <stop offset="1" stop-color="#d3d9df"/>
     </linearGradient>
-    <linearGradient id="chrome" x1="0" y1="0" x2="0.15" y2="1">
+    <linearGradient id="main" gradientUnits="userSpaceOnUse" x1="42" y1="18" x2="54" y2="84">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.13" stop-color="#e4e9ef"/>
-      <stop offset="0.32" stop-color="#a3abb4"/>
-      <stop offset="0.48" stop-color="#565d65"/>
-      <stop offset="0.505" stop-color="#31363b"/>
-      <stop offset="0.54" stop-color="#8d959d"/>
-      <stop offset="0.66" stop-color="#eef2f6"/>
-      <stop offset="0.8" stop-color="#ffffff"/>
-      <stop offset="0.92" stop-color="#aeb6be"/>
-      <stop offset="1" stop-color="#767d85"/>
-    </linearGradient>
-    <linearGradient id="chromeStroke" x1="0" y1="0" x2="0.2" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.3" stop-color="#aeb6be"/>
-      <stop offset="0.5" stop-color="#4d545b"/>
-      <stop offset="0.7" stop-color="#e6ebf0"/>
-      <stop offset="1" stop-color="#8b939b"/>
-    </linearGradient>
-    <linearGradient id="innerlight" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
-      <stop offset="0.4" stop-color="#ffffff" stop-opacity="0.03"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-  
-    <linearGradient id="fTop" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="0.45" stop-color="#eef2f6"/>
-      <stop offset="1" stop-color="#b9c1c9"/>
-    </linearGradient>
-    <linearGradient id="fLeft" x1="0" y1="0" x2="0.2" y2="1">
-      <stop offset="0" stop-color="#6e757d"/><stop offset="0.42" stop-color="#2b2f35"/>
-      <stop offset="0.5" stop-color="#15181c"/><stop offset="0.58" stop-color="#454c54"/>
-      <stop offset="1" stop-color="#242830"/>
-    </linearGradient>
-    <linearGradient id="fRight" x1="0" y1="0" x2="0.2" y2="1">
-      <stop offset="0" stop-color="#d5dbe1"/><stop offset="0.38" stop-color="#8d959d"/>
-      <stop offset="0.47" stop-color="#454b52"/><stop offset="0.54" stop-color="#a2aab2"/>
-      <stop offset="0.76" stop-color="#eef2f6"/><stop offset="1" stop-color="#7f868e"/>
+      <stop offset="1" stop-color="#cfd5db"/>
     </linearGradient>
   </defs>
   <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
-  <rect x="7" y="7" width="1010" height="1010" rx="226" fill="none" stroke="url(#rim)" stroke-width="14"/>
-  <rect x="22" y="22" width="980" height="980" rx="212" fill="none" stroke="url(#innerlight)" stroke-width="3"/>
-  <path d="M512 262 L734 390 L512 518 L290 390 Z" fill="url(#fTop)" stroke="url(#fTop)"/>
-  <path d="M290 390 L512 518 L512 768 L290 640 Z" fill="url(#fLeft)" stroke="url(#fLeft)"/>
-  <path d="M734 390 L512 518 L512 768 L734 640 Z" fill="url(#fRight)" stroke="url(#fRight)"/>
-  <path d="M290 390 L512 262 L734 390" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M512 518 L512 768" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="6" stroke-linecap="round"/>
+  <rect x="12" y="12" width="1000" height="1000" rx="220" fill="none" stroke="url(#rim)" stroke-width="24"/>
+  <g transform="translate(512 512) scale(10.6) translate(-50 -50)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M72 21V26C72 42 50 38 50 56" stroke="#7d858d" stroke-width="13"/>
+      <path d="M28 21V26C28 42 50 38 50 56V78M31 60L50 79L69 60" stroke="url(#main)" stroke-width="13"/>
+  </g>
 </svg>

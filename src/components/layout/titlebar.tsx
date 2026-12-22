@@ -94,7 +94,7 @@ export function Titlebar({ settingsOpen = false, onOpenClone, onOpenSettings }: 
         data-tauri-drag-region
       >
         <div className="flex items-center gap-1.5" data-tauri-drag-region>
-          <PrefetchLogo className="h-4 w-4 shrink-0" />
+          <PrefetchLogo className="h-4 w-4 shrink-0 text-foreground" />
           {!IS_MAC && (
             <span
               className="text-xs font-semibold tracking-tight text-foreground"
@@ -837,47 +837,21 @@ function TitlebarActionButton({
   );
 }
 
-/** Prefetch logo — chrome cube mark. Matches assets/icon.svg (app icon) minus the tile. */
+/** Prefetch logo: two lanes merging into a fetch arrow. Flat version of assets/icon.svg, coloured by the theme. */
 function PrefetchLogo({ className }: { className?: string }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="247 250 530 530"
+      viewBox="14 14 72 72"
       fill="none"
+      stroke="currentColor"
+      strokeWidth="12"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       className={className}
     >
-      <defs>
-        <linearGradient id="pf-top" x1="0" y1="0" x2="0.35" y2="1">
-          <stop offset="0" stopColor="#ffffff" />
-          <stop offset="0.45" stopColor="#eef2f6" />
-          <stop offset="1" stopColor="#b9c1c9" />
-        </linearGradient>
-        <linearGradient id="pf-left" x1="0" y1="0" x2="0.2" y2="1">
-          <stop offset="0" stopColor="#6e757d" />
-          <stop offset="0.42" stopColor="#2b2f35" />
-          <stop offset="0.5" stopColor="#15181c" />
-          <stop offset="0.58" stopColor="#454c54" />
-          <stop offset="1" stopColor="#242830" />
-        </linearGradient>
-        <linearGradient id="pf-right" x1="0" y1="0" x2="0.2" y2="1">
-          <stop offset="0" stopColor="#d5dbe1" />
-          <stop offset="0.38" stopColor="#8d959d" />
-          <stop offset="0.47" stopColor="#454b52" />
-          <stop offset="0.54" stopColor="#a2aab2" />
-          <stop offset="0.76" stopColor="#eef2f6" />
-          <stop offset="1" stopColor="#7f868e" />
-        </linearGradient>
-      </defs>
-      <path d="M512 262 L734 390 L512 518 L290 390 Z" fill="url(#pf-top)" />
-      <path d="M290 390 L512 518 L512 768 L290 640 Z" fill="url(#pf-left)" />
-      <path d="M734 390 L512 518 L512 768 L734 640 Z" fill="url(#pf-right)" />
-      <path
-        d="M290 390 L512 262 L734 390"
-        stroke="#ffffff"
-        strokeOpacity="0.55"
-        strokeWidth="10"
-        strokeLinejoin="round"
-      />
+      <path d="M72 21V26C72 42 50 38 50 56" strokeOpacity="0.5" />
+      <path d="M28 21V26C28 42 50 38 50 56V78M31 60L50 79L69 60" />
     </svg>
   );
 }
